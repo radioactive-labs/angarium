@@ -12,6 +12,7 @@ class Angarium::InstallGeneratorTest < Rails::Generators::TestCase
     create_angarium_events
     create_angarium_deliveries
     create_angarium_delivery_attempts
+    add_angarium_endpoint_generation
   ].freeze
 
   def migrations_in(dir)
@@ -38,14 +39,14 @@ class Angarium::InstallGeneratorTest < Rails::Generators::TestCase
     assert_file "config/initializers/angarium.rb", /Angarium.configure/
   end
 
-  test "without --database leaves config.database commented and installs all four migrations into db/migrate, in order" do
+  test "without --database leaves config.database commented and installs all migrations into db/migrate, in order" do
     run_generator
     assert_file "config/initializers/angarium.rb", /^\s*#\s*config\.database\s*=/
     assert_equal MIGRATIONS.map { |n| "#{n}.rb" }, migrations_in("db/migrate")
     assert_empty Dir[File.join(destination_root, "db/angarium_migrate/*.rb")]
   end
 
-  test "with --database sets config.database and installs all four migrations into db/NAME_migrate" do
+  test "with --database sets config.database and installs all migrations into db/NAME_migrate" do
     run_generator ["--database=angarium"]
     assert_file "config/initializers/angarium.rb", /^\s*config\.database = :angarium/
 
