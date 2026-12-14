@@ -91,8 +91,7 @@ module Angarium
           payload[:outcome] = :blocked
           payload[:error] = "blocked: destination address not permitted"
           attempt = record_attempt!(error: payload[:error])
-          update!(state: "blocked", next_attempt_at: nil)
-          endpoint.record_delivery_failure!
+          endpoint.record_delivery_failure! if finish_attempt!(state: "blocked", next_attempt_at: nil)
           return attempt
         end
 
@@ -196,6 +195,24 @@ module Angarium
       true
     end
 
+    # Closes the attempt this worker claimed, with the same kind of
+    # compare-and-swap as the claim. A worker that stalled past
+    # delivering_timeout may still be running when the reaper has requeued the
+    # delivery and another worker has claimed it. Its result is then stale:
+    # writing it could move a succeeded delivery back to pending or schedule a
+    # second retry. The claim is still ours only while the row is delivering
+    # with the attempt_count we claimed. Returns false when it is not, and the
+    # caller then skips its side effects too. The attempt itself is already
+    # recorded, so the log keeps what this worker saw.
+    def finish_attempt!(**attributes)
+      finished = self.class.where(id: id, state: "delivering", attempt_count: attempt_count)
+        .update_all(attributes.merge(updated_at: Time.current))
+      return false if finished.zero?
+
+      reload
+      true
+    end
+
     # Endpoint was paused after this delivery was queued. Park it (no attempt
     # consumed, no failure recorded) by clearing the schedule and leaving it
     # pending; Endpoint#enable! re-enqueues parked deliveries so a pause/resume
@@ -240,7 +257,8 @@ module Angarium
     end
 
     def succeed!
-      update!(state: "succeeded", next_attempt_at: nil)
+      return unless finish_attempt!(state: "succeeded", next_attempt_at: nil)
+
       endpoint.record_delivery_success!
       # A successful delivery to an unverified endpoint (a forced ping!) proves it
       # can receive webhooks, so verify it. No-op for any other status.
@@ -251,7 +269,8 @@ module Angarium
     # Standard Webhooks guidance, disable the endpoint (no further deliveries) and
     # mark this delivery terminal, with no retries.
     def handle_gone!
-      update!(state: "gone", next_attempt_at: nil)
+      return unless finish_attempt!(state: "gone", next_attempt_at: nil)
+
       endpoint.deactivate!(reason: :gone)
     end
 
@@ -260,7 +279,8 @@ module Angarium
       base = schedule[attempt_count - 1] # attempt_count already incremented for this attempt
 
       if base.nil?
-        update!(state: "exhausted")
+        return unless finish_attempt!(state: "exhausted")
+
         endpoint.record_delivery_failure!
         Angarium.notify(:on_delivery_exhausted, self)
       else
@@ -273,7 +293,8 @@ module Angarium
         wait = [wait, retry_after].max if retry_after
         # Drop force: a recorded failure means the forced first attempt is spent,
         # and per the deliver! contract any scheduled retry follows normal rules.
-        update!(state: "pending", next_attempt_at: Time.current + wait, forced: false)
+        return unless finish_attempt!(state: "pending", next_attempt_at: Time.current + wait, forced: false)
+
         DeliverJob.set(wait: wait).perform_later(id)
       end
     end
