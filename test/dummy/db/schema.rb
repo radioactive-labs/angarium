@@ -16,6 +16,7 @@ ActiveRecord::Schema[7.1].define(version: 2026_07_04_000101) do
     t.datetime "created_at", null: false
     t.bigint "endpoint_id", null: false
     t.bigint "event_id", null: false
+    t.integer "endpoint_generation", default: 0, null: false
     t.boolean "forced", default: false, null: false
     t.datetime "last_attempt_at"
     t.datetime "next_attempt_at"
@@ -44,6 +45,7 @@ ActiveRecord::Schema[7.1].define(version: 2026_07_04_000101) do
     t.integer "consecutive_failures", default: 0, null: false
     t.datetime "created_at", null: false
     t.json "custom_headers"
+    t.integer "generation", default: 0, null: false
     t.string "name", null: false
     t.string "owner_id", null: false
     t.string "owner_type", null: false

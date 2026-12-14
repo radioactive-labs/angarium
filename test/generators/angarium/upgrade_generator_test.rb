@@ -12,6 +12,7 @@ class Angarium::UpgradeGeneratorTest < Rails::Generators::TestCase
     create_angarium_events
     create_angarium_deliveries
     create_angarium_delivery_attempts
+    add_angarium_endpoint_generation
   ].freeze
 
   def migrations_in(dir)
@@ -20,10 +21,22 @@ class Angarium::UpgradeGeneratorTest < Rails::Generators::TestCase
       .map { |f| File.basename(f).sub(/\A\d+_/, "") }
   end
 
-  test "a bare app copies all four migrations, in order" do
+  test "a bare app copies all migrations, in order" do
     run_generator
 
     assert_equal MIGRATIONS.map { |n| "#{n}.rb" }, migrations_in("db/migrate")
+  end
+
+  test "an app installed before the endpoint generation copies only that migration" do
+    FileUtils.mkdir_p(File.join(destination_root, "db/migrate"))
+    MIGRATIONS.first(4).each_with_index do |name, i|
+      File.write(File.join(destination_root, "db/migrate", format("2026070400000%d_%s.rb", i + 1, name)), "# existing\n")
+    end
+
+    run_generator
+
+    added = Dir[File.join(destination_root, "db/migrate", "*.rb")].reject { |f| File.read(f) == "# existing\n" }
+    assert_equal ["add_angarium_endpoint_generation.rb"], added.map { |f| File.basename(f).sub(/\A\d+_/, "") }
   end
 
   test "a partially-installed app copies only the missing migrations" do

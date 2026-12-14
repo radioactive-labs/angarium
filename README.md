@@ -242,6 +242,8 @@ delivery.redeliver!
 
 This resets the retry cycle (`state` → `pending`, `attempt_count` → 0) and
 enqueues a fresh `DeliverJob`, while keeping the prior `DeliveryAttempt` history.
+It sends to the endpoint's current URL, even if the delivery was canceled because
+the URL changed.
 
 ### Endpoint status
 
@@ -270,6 +272,24 @@ re-enabling with `delivery.redeliver!`. (Nothing transitions back to
 delivery to an unverified endpoint would `cancel` like `disabled`/`gone`, since
 only `enabled` passes the guard. `ping!` forces past it, which is how
 verification happens.)
+
+### Changing an endpoint's URL or events
+
+A delivery belongs to the endpoint settings it was created under. When an
+endpoint's `url` or `subscribed_events` changes, deliveries created before the
+change are **canceled** at their next attempt instead of being sent: a new URL can
+belong to a different receiver, and a removed event is one the receiver no longer
+wants. This covers queued deliveries, retries waiting in backoff, deliveries held
+by a pause, and forced ones. They end in the `canceled` state with the reason
+`canceled: endpoint changed`.
+
+Other changes keep queued deliveries going: the name, custom headers, the status,
+and `rotate_secret!` (the [grace window](#rotating-a-signing-secret-zero-downtime)
+covers rotation). Saving the same `url` and `subscribed_events` again changes
+nothing.
+
+To send a canceled delivery to the current settings, for example after fixing a
+typo in the URL, call `delivery.redeliver!`.
 
 ### Verifying an endpoint
 
