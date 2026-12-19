@@ -1,4 +1,5 @@
 require "httpx"
+require "angarium/capped_response_body"
 
 module Angarium
   # Thin wrapper over HTTPX. Returns a plain result struct so callers/tests
@@ -25,13 +26,12 @@ module Angarium
           headers: {})
       end
 
-      # Cap the response we hold in memory. The body is receiver-controlled and
-      # may not be persistable text (non-UTF-8 bytes, a NUL, or a multibyte char
-      # this byte cap splits); DeliveryAttempt#normalizes sanitizes it at
-      # persistence time, so this stays a pure transport concern.
-      max = Angarium.config.max_response_body_bytes
+      # The body was already capped while streaming (see CappedResponseBody).
+      # It is receiver-controlled and may not be persistable text (non-UTF-8
+      # bytes, a NUL, or a multibyte char the byte cap splits);
+      # DeliveryAttempt#normalizes sanitizes it at persistence time, so this
+      # stays a pure transport concern.
       body = response.body.to_s
-      body = body.byteslice(0, max) if max
 
       Result.new(
         success: (200..299).cover?(response.status),
@@ -45,11 +45,22 @@ module Angarium
     def monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
     def self.connection
-      HTTPX.with(
-        headers: {"user-agent" => Angarium.config.user_agent, "content-type" => "application/json"},
+      config = Angarium.config
+      HTTPX.plugin(CappedResponseBody).with(
+        headers: {
+          "user-agent" => config.user_agent,
+          "content-type" => "application/json",
+          # Ask for an uncompressed body and never inflate one: the cap counts
+          # raw bytes, and a small gzip "bomb" could otherwise expand without bound.
+          "accept-encoding" => "identity"
+        },
+        decompress_response_body: false,
+        response_body_cap: config.max_response_body_bytes,
+        max_response_headers: 100,
+        max_response_header_value_size: 16_384,
         timeout: {
-          connect_timeout: Angarium.config.open_timeout,
-          read_timeout: Angarium.config.http_timeout
+          connect_timeout: config.open_timeout,
+          read_timeout: config.http_timeout
         }
       )
     end
