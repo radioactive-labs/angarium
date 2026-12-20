@@ -275,21 +275,27 @@ verification happens.)
 
 ### Changing an endpoint's URL or events
 
-A delivery belongs to the endpoint settings it was created under. When an
-endpoint's `url` or `subscribed_events` changes, deliveries created before the
-change are **canceled** at their next attempt instead of being sent: a new URL can
-belong to a different receiver, and a removed event is one the receiver no longer
-wants. This covers queued deliveries, retries waiting in backoff, deliveries held
-by a pause, and forced ones. They end in the `canceled` state with the reason
-`canceled: endpoint changed`.
+A delivery belongs to the URL it was created for. When an endpoint's `url`
+changes, deliveries created before the change are **canceled** at their next
+attempt instead of being sent, because a new URL can belong to a different
+receiver. This covers queued deliveries, retries waiting in backoff, deliveries
+held by a pause, and forced ones. They end in the `canceled` state with the
+reason `canceled: endpoint URL changed`.
+
+Each attempt also checks the endpoint's current `subscribed_events`. A delivery
+whose event the endpoint no longer subscribes to is canceled with the reason
+`canceled: endpoint no longer subscribes to this event`. Adding events, or
+saving the same patterns in a different order, cancels nothing, so retries
+already in backoff keep going. Pings are always sent.
 
 Other changes keep queued deliveries going: the name, custom headers, the status,
 and `rotate_secret!` (the [grace window](#rotating-a-signing-secret-zero-downtime)
-covers rotation). Saving the same `url` and `subscribed_events` again changes
-nothing.
+covers rotation).
 
-To send a canceled delivery to the current settings, for example after fixing a
-typo in the URL, call `delivery.redeliver!`.
+Every cancellation fires `on_delivery_canceled` (see
+[Notification callbacks](#notification-callbacks)) and reports `outcome: :canceled` with a
+`reason` in `deliver.angarium`. To send a canceled delivery to the current URL,
+for example after fixing a typo, call `delivery.redeliver!`.
 
 ### Verifying an endpoint
 
@@ -328,8 +334,8 @@ regardless of this setting.)
 
 When delivery fails for good, the Standard Webhooks guidance is to notify the
 consumer out of band (email, Slack, PagerDuty). Angarium is headless, so it hands
-you the events and lets you do the notifying via config callbacks. Two fire when
-delivery fails for good; a third, `on_endpoint_verified`, fires when an
+you the events and lets you do the notifying via config callbacks. Three fire when
+delivery stops for good; a fourth, `on_endpoint_verified`, fires when an
 `unverified` endpoint passes its first delivery (see
 [Verifying an endpoint](#verifying-an-endpoint)):
 
@@ -338,6 +344,13 @@ Angarium.configure do |config|
   # A delivery has exhausted its whole retry schedule.
   config.on_delivery_exhausted = ->(delivery) do
     AdminMailer.webhook_failed(delivery).deliver_later
+  end
+
+  # A delivery was canceled before it was sent. reason is :url_changed,
+  # :unsubscribed, or the endpoint status that stopped it (:unverified,
+  # :disabled or :gone). One endpoint edit can cancel many deliveries.
+  config.on_delivery_canceled = ->(delivery, reason) do
+    Rails.logger.warn("Webhook delivery #{delivery.id} canceled: #{reason}")
   end
 
   # An endpoint was deactivated. reason is :consecutive_failures (status becomes
@@ -687,6 +700,7 @@ structured logs). This is the metrics leg beside the notification callbacks
 | `event` | the event name being delivered |
 | `outcome` | `delivered` \| `failed` \| `gone` \| `held` \| `canceled` \| `blocked` \| `unresolvable` |
 | `attempt` | attempt number (absent for `held`/`canceled`) |
+| `reason` | on `canceled`: `url_changed` \| `unsubscribed` \| `unverified` \| `disabled` \| `gone` |
 | `code` | HTTP status, when a response was received |
 | `http_duration` | wire time in seconds, when a request went out |
 | `error` | failure reason string, on `blocked`/`unresolvable` and a transport-error `failed` (a non-2xx `failed` carries its status in `code` instead) |
@@ -733,6 +747,7 @@ which documents every option inline. The delivery and retry settings:
 | `delivering_timeout` | `15.minutes` | Age after which `angarium:reap` requeues a stuck `delivering` delivery. |
 | `primary_key_type` | `nil` | Primary key type for Angarium's tables (see below). |
 | `on_delivery_exhausted` | `nil` | Callback `->(delivery)` when a delivery exhausts its retries. |
+| `on_delivery_canceled` | `nil` | Callback `->(delivery, reason)` when a delivery is canceled before it is sent. |
 | `on_endpoint_deactivated` | `nil` | Callback `->(endpoint, reason)` when an endpoint is disabled or gone. |
 | `on_endpoint_verified` | `nil` | Callback `->(endpoint)` when an `unverified` endpoint is verified. |
 

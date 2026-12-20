@@ -38,7 +38,7 @@ class Angarium::DeliveryEndpointChangeTest < ActiveSupport::TestCase
     refute fake.requested?
     assert delivery.reload.canceled?
     assert_nil delivery.next_attempt_at
-    assert_equal "canceled: endpoint changed", attempt.error
+    assert_equal "canceled: endpoint URL changed", attempt.error
   end
 
   test "a URL change cancels a retry waiting in backoff" do
@@ -56,15 +56,62 @@ class Angarium::DeliveryEndpointChangeTest < ActiveSupport::TestCase
     assert delivery.reload.canceled?
   end
 
-  test "a subscription change cancels deliveries created under the old one" do
+  test "removing the event from the subscription cancels the delivery" do
     delivery = create_delivery
     @endpoint.update!(subscribed_events: ["user.*"])
 
     fake = client
-    deliver(delivery, fake)
+    attempt = deliver(delivery, fake)
 
     refute fake.requested?
     assert delivery.reload.canceled?
+    assert_equal "canceled: endpoint no longer subscribes to this event", attempt.error
+    assert_equal 0, @endpoint.reload.generation
+  end
+
+  test "adding or reordering events keeps a retry in backoff" do
+    delivery = create_delivery
+    Angarium.config.stub(:retry_schedule, [60]) { deliver(delivery, client(success: false)) }
+
+    @endpoint.update!(subscribed_events: ["invoice.*", "invoice.refunded"])
+    @endpoint.update!(subscribed_events: ["invoice.refunded", "invoice.*"])
+    fake = client
+    travel 1.hour do
+      deliver(delivery, fake)
+    end
+
+    assert fake.requested?
+    assert delivery.reload.succeeded?
+  end
+
+  test "a ping is sent although no subscription matches it" do
+    delivery = @endpoint.ping!
+
+    fake = client
+    deliver(delivery, fake)
+
+    assert fake.requested?
+    assert delivery.reload.succeeded?
+  end
+
+  test "a cancellation fires on_delivery_canceled and reports its reason" do
+    canceled = []
+    reported = []
+    first = create_delivery
+    second = Angarium::Delivery.create!(event: Angarium::Event.create!(name: "invoice.voided", payload: {}), endpoint: @endpoint)
+    @endpoint.update!(url: "https://203.0.113.11/hook", subscribed_events: ["invoice.paid"])
+    second.update_columns(endpoint_generation: @endpoint.generation)
+
+    subscriber = ActiveSupport::Notifications.subscribe("deliver.angarium") { |*, payload| reported << payload[:reason] }
+    Angarium.config.on_delivery_canceled = ->(delivery, reason) { canceled << [delivery.id, reason] }
+    deliver(first, client)
+    deliver(second, client)
+
+    assert_equal [[first.id, :url_changed], [second.id, :unsubscribed]], canceled
+    assert_equal [:url_changed, :unsubscribed], reported
+  ensure
+    Angarium.config.on_delivery_canceled = nil
+    ActiveSupport::Notifications.unsubscribe(subscriber)
   end
 
   test "a forced delivery is canceled too" do
@@ -136,7 +183,7 @@ class Angarium::DeliveryEndpointChangeTest < ActiveSupport::TestCase
   test "edits from stale copies each advance the generation" do
     stale = Angarium::Endpoint.find(@endpoint.id)
     @endpoint.update!(url: "https://203.0.113.11/hook")
-    stale.update!(subscribed_events: ["user.*"])
+    stale.update!(url: "https://203.0.113.12/hook")
 
     assert_equal 2, @endpoint.reload.generation
   end

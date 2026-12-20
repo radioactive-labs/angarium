@@ -8,7 +8,7 @@ module Angarium
       :delivery_attempt_retention, :delivering_timeout, :dns_timeout,
       :resolve_dns_with_hosts_file, :max_url_length, :max_subscribed_events,
       :ping_event_name,
-      :on_delivery_exhausted, :on_endpoint_deactivated, :on_endpoint_verified,
+      :on_delivery_exhausted, :on_delivery_canceled, :on_endpoint_deactivated, :on_endpoint_verified,
       :parent_controller, :current_user, :policy_class
 
     def initialize
@@ -66,6 +66,7 @@ module Angarium
       # own events (and so pings can be routed/filtered distinctly).
       @ping_event_name = "ping"
       @on_delivery_exhausted = nil # ->(delivery) { ... }
+      @on_delivery_canceled = nil # ->(delivery, reason) { ... } reason: :url_changed | :unsubscribed | :unverified | :disabled | :gone
       @on_endpoint_deactivated = nil # ->(endpoint, reason) { ... } reason: :consecutive_failures | :gone
       @on_endpoint_verified = nil # ->(endpoint) { ... } fired when an unverified endpoint is verified
 
