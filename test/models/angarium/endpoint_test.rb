@@ -227,6 +227,35 @@ class Angarium::EndpointTest < ActiveSupport::TestCase
     refute build(subscribed_events: [""]).valid?
   end
 
+  test "stores subscribed_events sorted and de-duplicated" do
+    endpoint = build(subscribed_events: ["user.created", "invoice.*", "user.created"])
+    assert_equal ["invoice.*", "user.created"], endpoint.subscribed_events
+
+    endpoint.save!
+    assert_equal ["invoice.*", "user.created"], endpoint.reload.subscribed_events
+  end
+
+  test "reordering subscribed_events is not a change" do
+    endpoint = build(subscribed_events: ["invoice.*", "user.created"])
+    endpoint.save!
+
+    endpoint.subscribed_events = ["user.created", "invoice.*"]
+    refute endpoint.subscribed_events_changed?
+    refute endpoint.has_changes_to_save?
+  end
+
+  test "duplicate subscribed_events do not count towards the cap" do
+    Angarium.config.stub(:max_subscribed_events, 2) do
+      assert build(subscribed_events: ["a", "b", "a"]).valid?
+    end
+  end
+
+  test "leaves invalid subscribed_events for validation to reject" do
+    endpoint = build(subscribed_events: ["b", 123, "a"])
+    assert_equal ["b", 123, "a"], endpoint.subscribed_events
+    refute endpoint.valid?
+  end
+
   test "the subscribed_events cap is configurable" do
     Angarium.config.stub(:max_subscribed_events, 2) do
       assert build(subscribed_events: ["a", "b"]).valid?

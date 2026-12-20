@@ -43,6 +43,15 @@ module Angarium
     attribute :subscribed_events, default: -> { [] }
     attribute :allowed_networks, default: -> { [] }
 
+    # Subscriptions are a set: order and duplicates never change which events
+    # match (subscribed_to? is an any?). Store them sorted and de-duplicated so
+    # equal sets compare equal, dirty tracking only fires on a real change, and
+    # duplicates don't count towards max_subscribed_events. Anything that isn't
+    # an array of strings is left as-is for subscribed_events_are_bounded to reject.
+    normalizes :subscribed_events, with: ->(events) {
+      (events.is_a?(Array) && events.all?(String)) ? events.uniq.sort : events
+    }
+
     before_validation :ensure_signing_secret, on: :create
 
     validates :name, presence: true, length: {maximum: 255}
