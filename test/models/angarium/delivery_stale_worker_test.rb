@@ -6,6 +6,7 @@ require "test_helper"
 # finishes last with a stale claim.
 class Angarium::DeliveryStaleWorkerTest < ActiveSupport::TestCase
   include ActiveJob::TestHelper
+  include ActiveSupport::Testing::TimeHelpers
 
   class InterleavingClient
     def initialize(result, &during_request)
@@ -75,5 +76,30 @@ class Angarium::DeliveryStaleWorkerTest < ActiveSupport::TestCase
     race(stale_code: 500, fresh_code: 200)
 
     assert_equal [200, 500], @delivery.delivery_attempts.order(:id).pluck(:response_code)
+  end
+
+  test "a stale worker reports its outcome as stale" do
+    outcomes = []
+    subscriber = ActiveSupport::Notifications.subscribe("deliver.angarium") { |*, payload| outcomes << payload[:outcome] }
+    race(stale_code: 500, fresh_code: 200)
+
+    assert_equal [:delivered, :stale], outcomes
+  ensure
+    ActiveSupport::Notifications.unsubscribe(subscriber)
+  end
+
+  test "a stale worker cannot finish a newer claim that reuses its attempt_count after redeliver!" do
+    stale_worker = InterleavingClient.new(result(200)) do
+      travel 1.second do
+        Angarium::Delivery.find(@delivery.id).redeliver!
+        clear_enqueued_jobs
+        assert Angarium::Delivery.find(@delivery.id).send(:claim_for_attempt!)
+      end
+    end
+    @delivery.deliver!(client: stale_worker)
+    @delivery.reload
+
+    assert @delivery.delivering?
+    assert_equal 1, @delivery.attempt_count
   end
 end

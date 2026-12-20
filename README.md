@@ -352,7 +352,8 @@ redelivery is at-least-once-safe either way. Set it to `nil` to disable reaping.
 If a reaped worker was only stalled (a VM pause, a frozen process) and resumes
 after another worker has claimed the delivery, its attempt is still logged, but
 it no longer changes the delivery's state, schedules a retry, or updates the
-endpoint. The newer attempt decides the outcome.
+endpoint. The newer attempt decides the outcome, and the stalled worker's
+`deliver.angarium` event reports `outcome: :stale`.
 
 ### Pinging an endpoint
 
@@ -670,7 +671,7 @@ structured logs). This is the metrics leg beside the notification callbacks
 | --- | --- |
 | `delivery_id`, `endpoint_id` | ids |
 | `event` | the event name being delivered |
-| `outcome` | `delivered` \| `failed` \| `gone` \| `held` \| `canceled` \| `blocked` \| `unresolvable` |
+| `outcome` | `delivered` \| `failed` \| `gone` \| `held` \| `canceled` \| `blocked` \| `unresolvable` \| `stale` |
 | `attempt` | attempt number (absent for `held`/`canceled`) |
 | `code` | HTTP status, when a response was received |
 | `http_duration` | wire time in seconds, when a request went out |
