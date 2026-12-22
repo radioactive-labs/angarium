@@ -91,8 +91,11 @@ module Angarium
           payload[:outcome] = :blocked
           payload[:error] = "blocked: destination address not permitted"
           attempt = record_attempt!(error: payload[:error])
-          update!(state: "blocked", next_attempt_at: nil)
-          endpoint.record_delivery_failure!
+          if finish_attempt!(state: "blocked", next_attempt_at: nil)
+            endpoint.record_delivery_failure!
+          else
+            payload[:outcome] = :stale
+          end
           return attempt
         end
 
@@ -104,7 +107,7 @@ module Angarium
           payload[:outcome] = :unresolvable
           payload[:error] = "unresolvable host: #{destination_host}"
           attempt = record_attempt!(error: payload[:error])
-          handle_failure!
+          payload[:outcome] = :stale unless handle_failure!
           return attempt
         end
 
@@ -146,13 +149,13 @@ module Angarium
         #     ("throttle" codes) are retried with backoff and honor Retry-After.
         if result.success?
           payload[:outcome] = :delivered
-          succeed!
+          payload[:outcome] = :stale unless succeed!
         elsif result.code == 410
           payload[:outcome] = :gone
-          handle_gone!
+          payload[:outcome] = :stale unless handle_gone!
         else
           payload[:outcome] = :failed
-          handle_failure!(retry_after: retry_after_seconds(result.headers))
+          payload[:outcome] = :stale unless handle_failure!(retry_after: retry_after_seconds(result.headers))
         end
         attempt
       end
@@ -191,6 +194,26 @@ module Angarium
           ["state = 'delivering', attempt_count = attempt_count + 1, last_attempt_at = ?, updated_at = ?", now, now]
         )
       return false if claimed.zero?
+
+      reload
+      true
+    end
+
+    # Closes the attempt this worker claimed, with the same kind of
+    # compare-and-swap as the claim. A worker that stalled past
+    # delivering_timeout may still be running when the reaper has requeued the
+    # delivery and another worker has claimed it. Its result is then stale:
+    # writing it could move a succeeded delivery back to pending or schedule a
+    # second retry. The claim is still ours only while the row is delivering
+    # with the attempt_count and last_attempt_at we claimed; each claim stamps
+    # its own last_attempt_at, so a claim after redeliver! reset attempt_count
+    # still differs. Returns false when it is not ours, and the caller then
+    # skips its side effects too. The attempt itself is already recorded, so
+    # the log keeps what this worker saw.
+    def finish_attempt!(**attributes)
+      finished = self.class.where(id: id, state: "delivering", attempt_count: attempt_count, last_attempt_at: last_attempt_at)
+        .update_all(attributes.merge(updated_at: Time.current))
+      return false if finished.zero?
 
       reload
       true
@@ -239,20 +262,26 @@ module Angarium
       )
     end
 
+    # These return false when the claim was no longer ours, so deliver! can
+    # report the outcome as stale.
     def succeed!
-      update!(state: "succeeded", next_attempt_at: nil)
+      return false unless finish_attempt!(state: "succeeded", next_attempt_at: nil)
+
       endpoint.record_delivery_success!
       # A successful delivery to an unverified endpoint (a forced ping!) proves it
       # can receive webhooks, so verify it. No-op for any other status.
       endpoint.verify!
+      true
     end
 
     # HTTP 410 Gone: the receiver is explicitly done with this endpoint. Per the
     # Standard Webhooks guidance, disable the endpoint (no further deliveries) and
     # mark this delivery terminal, with no retries.
     def handle_gone!
-      update!(state: "gone", next_attempt_at: nil)
+      return false unless finish_attempt!(state: "gone", next_attempt_at: nil)
+
       endpoint.deactivate!(reason: :gone)
+      true
     end
 
     def handle_failure!(retry_after: nil)
@@ -260,7 +289,8 @@ module Angarium
       base = schedule[attempt_count - 1] # attempt_count already incremented for this attempt
 
       if base.nil?
-        update!(state: "exhausted")
+        return false unless finish_attempt!(state: "exhausted")
+
         endpoint.record_delivery_failure!
         Angarium.notify(:on_delivery_exhausted, self)
       else
@@ -273,9 +303,11 @@ module Angarium
         wait = [wait, retry_after].max if retry_after
         # Drop force: a recorded failure means the forced first attempt is spent,
         # and per the deliver! contract any scheduled retry follows normal rules.
-        update!(state: "pending", next_attempt_at: Time.current + wait, forced: false)
+        return false unless finish_attempt!(state: "pending", next_attempt_at: Time.current + wait, forced: false)
+
         DeliverJob.set(wait: wait).perform_later(id)
       end
+      true
     end
 
     # Additive positive jitter to spread retries and avoid thundering herds.
