@@ -295,7 +295,9 @@ covers rotation).
 Every cancellation fires `on_delivery_canceled` (see
 [Notification callbacks](#notification-callbacks)) and reports `outcome: :canceled` with a
 `reason` in `deliver.angarium`. To send a canceled delivery to the current URL,
-for example after fixing a typo, call `delivery.redeliver!`.
+for example after fixing a typo, call `delivery.redeliver!`. A delivery canceled
+as `:unsubscribed` is canceled again on `redeliver!`, even with `force: true`,
+until the endpoint subscribes to its event again.
 
 ### Verifying an endpoint
 

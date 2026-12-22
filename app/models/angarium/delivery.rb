@@ -11,7 +11,7 @@ module Angarium
       exhausted: "exhausted", blocked: "blocked", gone: "gone", canceled: "canceled"
     }, default: :pending
 
-    belongs_to :event, class_name: "Angarium::Event"
+    # Why cancel! stopped a delivery, with the text logged on its attempt.
     CANCEL_REASONS = {
       url_changed: "endpoint URL changed",
       unsubscribed: "endpoint no longer subscribes to this event",
@@ -20,6 +20,7 @@ module Angarium
       gone: "endpoint gone"
     }.freeze
 
+    belongs_to :event, class_name: "Angarium::Event"
     belongs_to :endpoint, class_name: "Angarium::Endpoint"
     has_many :delivery_attempts, class_name: "Angarium::DeliveryAttempt", dependent: :destroy
 
@@ -266,7 +267,13 @@ module Angarium
     # The endpoint can no longer take this delivery: it reached a terminal state
     # (disabled or gone), its URL changed, or it unsubscribed from the event.
     # Stop retrying, log why and tell the app, since one endpoint edit can cancel
-    # many deliveries at once. Recover with redeliver!. Returns the logged attempt.
+    # many deliveries at once. Returns the logged attempt.
+    #
+    # redeliver! recovers a delivery canceled for a URL change (it adopts the
+    # current generation) or, once the endpoint is enabled again, for its
+    # status. It does not recover :unsubscribed: the subscription is checked on
+    # every attempt, even with force: true, so the delivery is canceled again
+    # until the endpoint subscribes to the event again.
     def cancel!(reason:)
       attempt = record_attempt!(error: "canceled: #{CANCEL_REASONS.fetch(reason)}")
       update!(state: "canceled", next_attempt_at: nil)
