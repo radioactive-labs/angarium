@@ -168,6 +168,26 @@ class Angarium::DeliveryEndpointChangeTest < ActiveSupport::TestCase
     assert delivery.reload.succeeded?
   end
 
+  test "redeliver! does not send an unsubscribed delivery until the event is subscribed again" do
+    delivery = create_delivery
+    @endpoint.update!(subscribed_events: ["user.*"])
+    deliver(delivery, client)
+    assert delivery.reload.canceled?
+
+    delivery.redeliver!(force: true)
+    fake = client
+    deliver(delivery, fake)
+    refute fake.requested?
+    assert delivery.reload.canceled?
+
+    @endpoint.update!(subscribed_events: ["invoice.*"])
+    delivery.redeliver!
+    fake = client
+    deliver(delivery, fake)
+    assert fake.requested?
+    assert delivery.reload.succeeded?
+  end
+
   test "dispatch after a change stamps the current generation" do
     @endpoint.update!(url: "https://203.0.113.11/hook")
 
