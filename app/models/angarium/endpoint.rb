@@ -53,6 +53,7 @@ module Angarium
     }
 
     before_validation :ensure_signing_secret, on: :create
+    before_update :advance_generation, if: :will_save_change_to_url?
 
     validates :name, presence: true, length: {maximum: 255}
     validates :url, presence: true
@@ -194,6 +195,20 @@ module Angarium
 
     def ensure_signing_secret
       self.signing_secret ||= self.class.generate_signing_secret
+    end
+
+    # A new URL can belong to a different receiver, so deliveries created for
+    # the old one must not follow it: a URL change bumps the generation and
+    # Delivery#deliver! cancels deliveries stamped with an older one. Event
+    # changes need no bump, because each attempt checks the current
+    # subscription. Secret rotation is not a change of target either: the grace
+    # window covers it.
+    #
+    # Read the counter under a row lock rather than trusting this copy: two
+    # edits from stale copies would otherwise both write the same generation,
+    # and deliveries created between them would follow the second change.
+    def advance_generation
+      self.generation = self.class.lock.where(id: id).pick(:generation) + 1
     end
 
     # Re-run the URL + SSRF address check only when something that affects the

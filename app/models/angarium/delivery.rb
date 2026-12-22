@@ -3,16 +3,29 @@ require "uri"
 module Angarium
   class Delivery < ApplicationRecord
     # Delivery lifecycle. Terminal: succeeded, exhausted, blocked (SSRF),
-    # gone (410), canceled (endpoint no longer accepting deliveries at attempt time).
+    # gone (410), canceled (at attempt time, the endpoint no longer accepts
+    # deliveries, its URL changed since this was created, or it no longer
+    # subscribes to the event).
     enum :state, {
       pending: "pending", delivering: "delivering", succeeded: "succeeded",
       exhausted: "exhausted", blocked: "blocked", gone: "gone", canceled: "canceled"
     }, default: :pending
 
     belongs_to :event, class_name: "Angarium::Event"
+    CANCEL_REASONS = {
+      url_changed: "endpoint URL changed",
+      unsubscribed: "endpoint no longer subscribes to this event",
+      unverified: "endpoint unverified",
+      disabled: "endpoint disabled",
+      gone: "endpoint gone"
+    }.freeze
+
     belongs_to :endpoint, class_name: "Angarium::Endpoint"
     has_many :delivery_attempts, class_name: "Angarium::DeliveryAttempt", dependent: :destroy
 
+    # Stamped from the endpoint object the caller passed, so Dispatch records
+    # the generation it matched subscriptions against, not a later one.
+    before_create { self.endpoint_generation = endpoint.generation }
     after_create_commit { DeliverJob.perform_later(id) }
 
     # Recover deliveries stranded in "delivering": a worker set the state to
@@ -55,6 +68,24 @@ module Angarium
     def deliver!(client: Client.new, force: forced)
       payload = {delivery_id: id, endpoint_id: endpoint_id, event: event.name, force: force}
       ActiveSupport::Notifications.instrument("deliver.angarium", payload) do
+        # The endpoint's URL changed after this delivery was created, so sending
+        # it now could carry an old event to a different receiver. And an event
+        # the endpoint no longer subscribes to is one the receiver does not want;
+        # pings are exempt because they never match subscriptions. Both are
+        # checked before the status guard and regardless of `force`, so a held
+        # or forced delivery cannot slip through. redeliver! restamps the
+        # current generation, not the subscription.
+        if endpoint_generation != endpoint.generation
+          payload[:outcome] = :canceled
+          payload[:reason] = :url_changed
+          return cancel!(reason: :url_changed)
+        end
+        unless ping? || endpoint.subscribed_to?(event.name)
+          payload[:outcome] = :canceled
+          payload[:reason] = :unsubscribed
+          return cancel!(reason: :unsubscribed)
+        end
+
         # An endpoint's status can change after a delivery is queued: auto-disable
         # partway through a retry cycle, an operator pause!, or a 410 from a sibling
         # delivery. The dispatch-time `enabled` filter only gates delivery creation,
@@ -69,7 +100,8 @@ module Angarium
           end
           unless endpoint.enabled?
             payload[:outcome] = :canceled
-            return cancel!(reason: endpoint.status)
+            payload[:reason] = endpoint.status.to_sym
+            return cancel!(reason: endpoint.status.to_sym)
           end
         end
 
@@ -164,9 +196,12 @@ module Angarium
     # Reset the retry cycle and re-enqueue immediately. Keeps prior
     # DeliveryAttempt history. `force: true` sends even if the endpoint is no
     # longer enabled (for the re-enqueued attempt); it is persisted so the reaper
-    # honors it too. Returns self.
+    # honors it too. Adopts the endpoint's current generation, so a delivery
+    # canceled by a URL change can be sent to the new URL.
+    # Returns self.
     def redeliver!(force: false)
-      update!(state: "pending", next_attempt_at: nil, attempt_count: 0, forced: force)
+      generation = Endpoint.where(id: endpoint_id).pick(:generation)
+      update!(state: "pending", next_attempt_at: nil, attempt_count: 0, forced: force, endpoint_generation: generation)
       DeliverJob.perform_later(id)
       self
     end
@@ -228,13 +263,19 @@ module Angarium
       nil
     end
 
-    # Endpoint reached a terminal state (disabled or gone) after this delivery was
-    # queued. Stop retrying and log why. Recover with redeliver! if the endpoint is
-    # later re-enabled. Returns the logged attempt.
+    # The endpoint can no longer take this delivery: it reached a terminal state
+    # (disabled or gone), its URL changed, or it unsubscribed from the event.
+    # Stop retrying, log why and tell the app, since one endpoint edit can cancel
+    # many deliveries at once. Recover with redeliver!. Returns the logged attempt.
     def cancel!(reason:)
-      attempt = record_attempt!(error: "canceled: endpoint #{reason}")
+      attempt = record_attempt!(error: "canceled: #{CANCEL_REASONS.fetch(reason)}")
       update!(state: "canceled", next_attempt_at: nil)
+      Angarium.notify(:on_delivery_canceled, self, reason)
       attempt
+    end
+
+    def ping?
+      event.name == Angarium.config.ping_event_name
     end
 
     # Persist a DeliveryAttempt. A raise here lands after the row is already

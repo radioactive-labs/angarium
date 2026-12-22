@@ -19,6 +19,7 @@ module Angarium
         create_angarium_events
         create_angarium_deliveries
         create_angarium_delivery_attempts
+        add_angarium_endpoint_generation
       ].freeze
 
       # Both generators take --database so a multi-db install/upgrade can be
