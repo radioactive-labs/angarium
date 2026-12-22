@@ -23,6 +23,28 @@ class Angarium::ClientTest < ActiveSupport::TestCase
     end
   end
 
+  test "asks receivers for an uncompressed response" do
+    # The body cap counts raw bytes and responses are never inflated, so a small
+    # gzip "bomb" cannot expand past it.
+    stub_request(:post, "https://example.test/hook")
+      .with(headers: {"Accept-Encoding" => "identity"})
+      .to_return(status: 200, body: "ok")
+
+    result = Angarium::Client.new.post("https://example.test/hook", body: "{}", headers: {})
+    assert result.success?
+  end
+
+  test "keeps only the capped prefix of a large body without losing the status" do
+    stub_request(:post, "https://example.test/hook").to_return(status: 200, body: "abc" * 100_000)
+
+    Angarium.config.stub(:max_response_body_bytes, 7) do
+      result = Angarium::Client.new.post("https://example.test/hook", body: "{}", headers: {})
+      assert result.success?
+      assert_equal 200, result.code
+      assert_equal "abcabca", result.body
+    end
+  end
+
   test "populates downcased response headers on success" do
     stub_request(:post, "https://example.test/hook")
       .to_return(status: 200, body: "ok", headers: {"Retry-After" => "30", "Content-Type" => "text/plain"})
