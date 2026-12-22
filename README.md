@@ -543,7 +543,7 @@ silently ignored**, so an attempt to enable one never looks like it succeeded.
 | --- | --- | --- |
 | `name` | string | |
 | `url` | string | the receiver URL (SSRF-validated on every change) |
-| `subscribed_events` | array of strings | event patterns: exact, `"prefix.*"`, or `"*"` |
+| `subscribed_events` | array of strings | event patterns: exact, `"prefix.*"`, or `"*"`. Stored sorted, with duplicates removed. |
 | `custom_headers` | object | write-only; sent with each delivery, never echoed back |
 | `allow_private_network` | boolean | privileged; **not writable by default**, see below |
 | `allowed_networks` | array of CIDRs | privileged; **not writable by default**, see below |
@@ -706,7 +706,7 @@ which documents every option inline. The delivery and retry settings:
 | `dns_timeout` | `[1, 3]` | Per-try timeout(s) in seconds for resolving an endpoint host; `nil` uses the resolver default. |
 | `resolve_dns_with_hosts_file` | `true` | Also resolve endpoint hosts via the system hosts file (e.g. `/etc/hosts`), not DNS only. Set `false` to harden to DNS-only. |
 | `max_url_length` | `2048` | Maximum length of an endpoint URL. |
-| `max_subscribed_events` | `100` | Maximum number of event patterns an endpoint may subscribe to. |
+| `max_subscribed_events` | `100` | Maximum number of distinct event patterns an endpoint may subscribe to. |
 | `ping_event_name` | `"ping"` | Event name for the synthetic event `endpoint.ping!` emits; change it to avoid colliding with your own events. |
 | `max_response_body_bytes` | `65_536` | Truncate the stored response body; `nil` stores it whole. |
 | `delivery_attempt_retention` | `nil` | Age past which `angarium:prune` deletes attempts; `nil` keeps all. |
