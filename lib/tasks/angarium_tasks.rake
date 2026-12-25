@@ -7,7 +7,7 @@ namespace :angarium do
     puts "Angarium: pruned #{count} delivery attempt(s) older than #{retention.inspect}."
   end
 
-  desc "Requeue deliveries stuck in the delivering state past Angarium.config.delivering_timeout"
+  desc "Requeue deliveries stuck in delivering, or with an overdue retry, past Angarium.config.delivering_timeout"
   task reap: :environment do
     count = Angarium::Delivery.reap_stalled
     puts "Angarium: requeued #{count} stalled deliver(y/ies)."

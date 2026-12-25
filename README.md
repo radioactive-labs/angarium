@@ -374,7 +374,7 @@ would otherwise be stranded (the job only re-runs `pending` deliveries). Requeue
 these with a periodic reaper:
 
 ```ruby
-Angarium::Delivery.reap_stalled       # requeues deliveries stuck in `delivering`
+Angarium::Delivery.reap_stalled       # requeues stuck deliveries (see below)
 # or from cron/scheduler:  bin/rails angarium:reap
 ```
 
@@ -383,6 +383,13 @@ Anything `delivering` whose last attempt began more than
 reset to `pending`. Keep the timeout well above a single attempt's worst case
 (`open_timeout + http_timeout`) so a slow-but-alive worker isn't reaped; a
 redelivery is at-least-once-safe either way. Set it to `nil` to disable reaping.
+
+The reaper also requeues a retry whose job never ran. That's a delivery still
+`pending` whose `next_attempt_at` is more than `config.delivering_timeout` in the
+past. It happens when the retry job fails to reach the queue after the delivery
+is saved, or when a worker whose clock runs behind picks the job up before
+`next_attempt_at` and the claim refuses it. Deliveries with no `next_attempt_at`
+(new, redelivered, or held by a paused endpoint) are left alone.
 
 If a reaped worker was only stalled (a VM pause, a frozen process) and resumes
 after another worker has claimed the delivery, its attempt is still logged, but
@@ -752,7 +759,7 @@ which documents every option inline. The delivery and retry settings:
 | `ping_event_name` | `"ping"` | Event name for the synthetic event `endpoint.ping!` emits; change it to avoid colliding with your own events. |
 | `max_response_body_bytes` | `65_536` | Truncate the stored response body; `nil` stores it whole. |
 | `delivery_attempt_retention` | `nil` | Age past which `angarium:prune` deletes attempts; `nil` keeps all. |
-| `delivering_timeout` | `15.minutes` | Age after which `angarium:reap` requeues a stuck `delivering` delivery. |
+| `delivering_timeout` | `15.minutes` | Age after which `angarium:reap` requeues a stuck `delivering` delivery, or a `pending` retry whose job never ran. |
 | `primary_key_type` | `nil` | Primary key type for Angarium's tables (see below). |
 | `on_delivery_exhausted` | `nil` | Callback `->(delivery)` when a delivery exhausts its retries. |
 | `on_delivery_canceled` | `nil` | Callback `->(delivery, reason)` when a delivery is canceled before it is sent. |

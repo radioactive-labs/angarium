@@ -29,18 +29,65 @@ module Angarium
     before_create { self.endpoint_generation = endpoint.generation }
     after_create_commit { DeliverJob.perform_later(id) }
 
-    # Recover deliveries stranded in "delivering": a worker set the state to
-    # "delivering" (in #deliver!) but died (crash, deploy, OOM) before
-    # recording the attempt or rescheduling, so the job's `pending?` guard never
-    # re-runs it. Anything still "delivering" whose last attempt started before
-    # `older_than.ago` is presumed abandoned and reset to "pending" + re-enqueued.
+    # Recover deliveries stranded with no job to run them. Two kinds:
+    #
+    # - "delivering": a worker set the state to "delivering" (in #deliver!) but
+    #   died (crash, deploy, OOM) before recording the attempt or rescheduling,
+    #   so the job's `pending?` guard never re-runs it. Anything still
+    #   "delivering" whose last attempt started before `older_than.ago` is
+    #   presumed abandoned and reset to "pending" + re-enqueued.
+    # - "pending" with a retry overdue by `older_than`: its retry job never ran.
+    #   The enqueue in #handle_failure! failed after the row was saved, or the
+    #   job ran before next_attempt_at by its worker's clock and the claim
+    #   refused it. See .requeue_overdue_retries.
+    #
     # Returns the number requeued. Keep `older_than` well above a single attempt's
     # worst-case duration (open_timeout + http_timeout) so a live-but-slow worker
     # isn't reaped; a redelivery is at-least-once-safe regardless.
     def self.reap_stalled(older_than: Angarium.config.delivering_timeout)
       return 0 unless older_than
 
-      ids = where(state: "delivering").where(last_attempt_at: ..older_than.ago).pluck(:id)
+      cutoff = older_than.ago
+      requeue_overdue_retries(cutoff) + requeue_stalled_attempts(cutoff)
+    end
+
+    # Requeue "pending" deliveries whose next_attempt_at is before `cutoff`. A
+    # retry job that is still queued has had `older_than` to run, so one this
+    # late is presumed lost.
+    #
+    # next_attempt_at is left as it is: it is already long past, so the
+    # requeued job is due even for a worker whose clock runs behind the
+    # reaper's. Stamping it with the reaper's `now` would let that same worker
+    # refuse the job again. Each requeue instead touches updated_at, with a
+    # compare-and-swap on the old value: two reapers racing the same snapshot
+    # can't double-enqueue, and later reaps skip the row until `older_than` has
+    # passed again. If the lost job does run after all, the claim in #deliver!
+    # still lets only one of the two jobs attempt the delivery.
+    #
+    # Rows with a nil next_attempt_at (new, redelivered, held by a paused
+    # endpoint) are left alone: Endpoint#enable! requeues the held ones.
+    def self.requeue_overdue_retries(cutoff)
+      rows = where(state: "pending")
+        .where(next_attempt_at: ...cutoff)
+        .where(updated_at: ...cutoff)
+        .pluck(:id, :updated_at)
+
+      requeued = 0
+      rows.each do |id, touched|
+        changed = where(id: id, state: "pending", updated_at: touched)
+          .update_all(updated_at: Time.current)
+        next if changed.zero?
+
+        DeliverJob.perform_later(id)
+        requeued += 1
+      end
+      requeued
+    end
+    private_class_method :requeue_overdue_retries
+
+    # Requeue "delivering" deliveries whose last attempt started before `cutoff`.
+    def self.requeue_stalled_attempts(cutoff)
+      ids = where(state: "delivering").where(last_attempt_at: ..cutoff).pluck(:id)
       return 0 if ids.empty?
 
       # Reset each id with a state-scoped compare-and-swap, not a blanket
@@ -60,6 +107,7 @@ module Angarium
       end
       requeued
     end
+    private_class_method :requeue_stalled_attempts
 
     # Performs one attempt. Records a DeliveryAttempt, then transitions to
     # succeeded, blocked (SSRF), schedules a retry, or exhausts. Returns the
